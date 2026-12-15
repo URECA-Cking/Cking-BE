@@ -24,17 +24,20 @@ public class EventCountsCache {
     private final StringRedisTemplate redisTemplate;
     private final Clock clock;
     private final String key;
+    private final EventCacheRedisCircuit circuit;
 
     public EventCountsCache(StringRedisTemplate redisTemplate, Clock clock,
-                            @Value("${cache.event-counts.key:cache:event:counts}") String key) {
+                            @Value("${cache.event-counts.key:cache:event:counts}") String key,
+                            EventCacheRedisCircuit circuit) {
         this.redisTemplate = redisTemplate;
         this.clock = clock;
         this.key = key;
+        this.circuit = circuit;
     }
 
     public Optional<EventCounts> find() {
+        String value = circuit.call(() -> redisTemplate.opsForValue().get(key), null);
         try {
-            String value = redisTemplate.opsForValue().get(key);
             if (value == null) {
                 return Optional.empty();
             }
@@ -60,6 +63,8 @@ public class EventCountsCache {
         if (ttl.isNegative() || ttl.isZero()) {
             return;
         }
-        redisTemplate.opsForValue().set(key, counts.upcoming() + "," + counts.inProgress() + "," + counts.closed(), ttl);
+        Duration finalTtl = ttl;
+        circuit.run(() -> redisTemplate.opsForValue()
+                .set(key, counts.upcoming() + "," + counts.inProgress() + "," + counts.closed(), finalTtl));
     }
 }

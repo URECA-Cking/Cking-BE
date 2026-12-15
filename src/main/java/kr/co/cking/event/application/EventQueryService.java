@@ -263,11 +263,11 @@ public class EventQueryService {
             eventCacheRefresher.loaded(eventId);
         } catch (RuntimeException exception) {
             eventCacheRefresher.failed();
+            load.completeExceptionally(exception);
             if (exception instanceof BusinessException business
                     && business.getErrorCode() == EventErrorCode.EVENT_NOT_FOUND) {
                 eventCache.evict(eventId);
             }
-            load.completeExceptionally(exception);
         } catch (Error error) {
             eventCacheRefresher.failed();
             load.completeExceptionally(error);
