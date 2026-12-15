@@ -43,7 +43,8 @@ class EventCacheTest {
         redisTemplate.setKeySerializer(new StringRedisSerializer());
         redisTemplate.afterPropertiesSet();
         now = Instant.parse("2026-09-15T00:00:00Z");
-        eventCache = new EventCache(redisTemplate, Clock.fixed(now, ZoneOffset.UTC), TEST_KEY_PREFIX);
+        eventCache = new EventCache(redisTemplate, Clock.fixed(now, ZoneOffset.UTC), TEST_KEY_PREFIX,
+                new EventCacheRedisCircuit(Clock.systemUTC(), Duration.ofSeconds(1)));
     }
 
     @AfterEach

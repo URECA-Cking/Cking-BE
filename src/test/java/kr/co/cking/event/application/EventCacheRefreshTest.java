@@ -1,8 +1,10 @@
 package kr.co.cking.event.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -28,6 +30,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import kr.co.cking.common.exception.BusinessException;
 import kr.co.cking.creator.application.CreatorQueryService;
 import kr.co.cking.event.application.dto.CachedEvent;
 import kr.co.cking.event.domain.Event;
@@ -39,6 +42,7 @@ import kr.co.cking.ticket.application.TicketBalanceQueryService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -244,6 +248,31 @@ class EventCacheRefreshTest {
         assertThat(registry.get("cking.event.cache.refresh.failed").counter().count()).isEqualTo(1);
         assertThat(loads("single_flight")).isEqualTo(1);
         verify(eventCache, never()).evict(1L);
+    }
+
+    @Test
+    void 갱신에서_이벤트가_사라졌는데_캐시를_못_지워도_기다리던_미스는_풀린다() throws Exception {
+        EventQueryService service = service(submitted::add, true, "2026-09-15T00:00:00Z");
+        CachedEvent cached = cached();
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(eventCache.find(1L)).thenReturn(Optional.of(cached), Optional.empty());
+        when(eventRepository.findById(1L)).thenAnswer(invocation -> {
+            loading.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return Optional.empty();
+        });
+        doThrow(new RedisConnectionFailureException("down")).when(eventCache).evict(1L);
+        service.getCachedEvent(1L);
+        Future<?> refresh = executor.submit(submitted.get(0));
+        assertThat(loading.await(5, TimeUnit.SECONDS)).isTrue();
+
+        Future<CachedEvent> miss = executor.submit(() -> service.getCachedEvent(1L));
+        awaitJoining();
+        release.countDown();
+
+        assertThatThrownBy(() -> miss.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> refresh.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(RedisConnectionFailureException.class);
     }
 
     @Test

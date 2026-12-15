@@ -31,13 +31,16 @@ public class EventCache {
     private final RedisTemplate<String, CachedEvent> redisTemplate;
     private final Clock clock;
     private final String keyPrefix;
+    private final EventCacheRedisCircuit circuit;
 
     public EventCache(RedisTemplate<String, CachedEvent> redisTemplate,
                        Clock clock,
-                       @Value("${cache.event.prefix:cache:event:}") String keyPrefix) {
+                       @Value("${cache.event.prefix:cache:event:}") String keyPrefix,
+                       EventCacheRedisCircuit circuit) {
         this.redisTemplate = redisTemplate;
         this.clock = clock;
         this.keyPrefix = keyPrefix;
+        this.circuit = circuit;
     }
 
     /**
@@ -49,14 +52,16 @@ public class EventCache {
      * 덮어쓰므로 다음 조회부터는 정상화된다.
      */
     public Optional<CachedEvent> find(Long eventId) {
-        try {
-            CachedEvent cached = redisTemplate.opsForValue().get(key(eventId));
-            // 이전 버전 payload에는 소유 회원 ID가 없으므로 캐시를 다시 채운다.
-            return cached == null || cached.ownerMemberId() == null ? Optional.empty() : Optional.of(cached);
-        } catch (SerializationException exception) {
-            log.warn("Failed to deserialize cached event, treating as cache miss: eventId={}", eventId, exception);
-            return Optional.empty();
-        }
+        return circuit.call(() -> {
+            try {
+                CachedEvent cached = redisTemplate.opsForValue().get(key(eventId));
+                // 이전 버전 payload에는 소유 회원 ID가 없으므로 캐시를 다시 채운다.
+                return cached == null || cached.ownerMemberId() == null ? Optional.<CachedEvent>empty() : Optional.of(cached);
+            } catch (SerializationException exception) {
+                log.warn("Failed to deserialize cached event, treating as cache miss: eventId={}", eventId, exception);
+                return Optional.<CachedEvent>empty();
+            }
+        }, Optional.empty());
     }
 
     public void save(CachedEvent event) {
@@ -65,7 +70,7 @@ public class EventCache {
             return;
         }
         Duration ttl = untilEnd.compareTo(MAX_TTL) < 0 ? untilEnd : MAX_TTL;
-        redisTemplate.opsForValue().set(key(event.eventId()), event, ttl);
+        circuit.run(() -> redisTemplate.opsForValue().set(key(event.eventId()), event, ttl));
     }
 
     /** Event 상태가 바뀌었을 때 호출해서 stale 캐시를 지운다. */

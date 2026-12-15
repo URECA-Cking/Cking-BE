@@ -36,24 +36,29 @@ public class EventListCache {
     private final RedisTemplate<String, CachedEventPage> redisTemplate;
     private final Clock clock;
     private final String keyPrefix;
+    private final EventCacheRedisCircuit circuit;
 
     public EventListCache(RedisTemplate<String, CachedEventPage> eventListRedisTemplate,
                            Clock clock,
-                           @Value("${cache.event-list.prefix:cache:event:list:}") String keyPrefix) {
+                           @Value("${cache.event-list.prefix:cache:event:list:}") String keyPrefix,
+                           EventCacheRedisCircuit circuit) {
         this.redisTemplate = eventListRedisTemplate;
         this.clock = clock;
         this.keyPrefix = keyPrefix;
+        this.circuit = circuit;
     }
 
     /** {@link EventCache#find}와 같은 이유로, 역직렬화 실패는 기본값 복원이 아니라 cache miss로 처리한다. */
     public Optional<CachedEventPage> find(Long creatorId, DisplayStatus displayStatus, int page, int size) {
         String key = key(creatorId, displayStatus, page, size);
-        try {
-            return Optional.ofNullable(redisTemplate.opsForValue().get(key));
-        } catch (SerializationException exception) {
-            log.warn("Failed to deserialize cached event page, treating as cache miss: key={}", key, exception);
-            return Optional.empty();
-        }
+        return circuit.call(() -> {
+            try {
+                return Optional.ofNullable(redisTemplate.opsForValue().get(key));
+            } catch (SerializationException exception) {
+                log.warn("Failed to deserialize cached event page, treating as cache miss: key={}", key, exception);
+                return Optional.<CachedEventPage>empty();
+            }
+        }, Optional.empty());
     }
 
     /**
@@ -81,7 +86,8 @@ public class EventListCache {
                 ttl = untilEnd;
             }
         }
-        redisTemplate.opsForValue().set(key(creatorId, displayStatus, page, size), value, ttl);
+        Duration finalTtl = ttl;
+        circuit.run(() -> redisTemplate.opsForValue().set(key(creatorId, displayStatus, page, size), value, finalTtl));
     }
 
     private String key(Long creatorId, DisplayStatus displayStatus, int page, int size) {
